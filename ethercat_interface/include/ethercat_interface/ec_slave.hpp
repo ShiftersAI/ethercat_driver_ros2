@@ -41,6 +41,10 @@ public:
   virtual const ec_sync_info_t * syncs() {return NULL;}
   virtual bool initialized() {return true;}
   virtual void set_state_is_operational(bool value) {is_operational_ = value;}
+  /** set by the master every cycle, before processData(): true if the domain
+   *  holding this slave's PDOs had a complete working counter, i.e. the inputs
+   *  were refreshed this cycle. Put a slave in its own domain to make it per slave. */
+  virtual void set_process_data_valid(bool value) {process_data_valid_ = value;}
   /** Assign activate DC synchronization. return activate word*/
   virtual int assign_activate_dc_sync() {return 0x00;}
   /** number of elements in the syncs array. */
@@ -71,6 +75,7 @@ protected:
   std::vector<double> * command_interface_ptr_;
   std::unordered_map<std::string, std::string> paramters_;
   bool is_operational_ = false;
+  bool process_data_valid_ = false;
 };
 }  // namespace ethercat_interface
 #endif  // ETHERCAT_INTERFACE__EC_SLAVE_HPP_

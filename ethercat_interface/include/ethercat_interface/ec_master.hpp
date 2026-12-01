@@ -48,8 +48,8 @@ public:
   /** call after adding all slaves, and before update */
   bool activate();
 
-  /** perform one EtherCAT cycle, passing the domain to the slaves */
-  virtual void update(uint32_t domain = 0);
+  /** perform one EtherCAT cycle (readData + writeData) over all domains */
+  virtual void update();
 
   /** run a control loop of update() and user_callback(), blocking.
    *  call activate and setThreadHighPriority/RealTime first. */
@@ -87,8 +87,10 @@ public:
 
   uint32_t getInterval() {return interval_;}
 
-  void readData(uint32_t domain = 0);
-  void writeData(uint32_t domain = 0);
+  /** receive process data and pass every domain to its slaves */
+  void readData();
+  /** pass every domain to its slaves, then queue all domains and send */
+  void writeData();
 
 private:
   /** true if running */

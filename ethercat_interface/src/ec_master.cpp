@@ -260,20 +260,16 @@ bool EcMaster::activate()
   return true;
 }
 
-void EcMaster::update(uint32_t domain)
+void EcMaster::update()
+{
+  readData();
+  writeData();
+}
+
+void EcMaster::readData()
 {
   // receive process data
   ecrt_master_receive(master_);
-
-  DomainInfo * domain_info = domain_info_.at(domain);
-  if (domain_info == NULL) {
-    throw std::runtime_error("Null domain info: " + std::to_string(domain));
-  }
-
-  ecrt_domain_process(domain_info->domain);
-
-  // check process data state (optional)
-  checkDomainState(domain);
 
   // check for master and slave state change
   if (update_counter_ % check_state_frequency_ == 0) {
@@ -281,10 +277,40 @@ void EcMaster::update(uint32_t domain)
     checkSlaveStates();
   }
 
-  // read and write process data
-  for (DomainInfo::Entry & entry : domain_info->entries) {
-    for (int i = 0; i < entry.num_pdos; ++i) {
-      (entry.slave)->processData(i, domain_info->domain_pd + entry.offset[i]);
+  for (auto & iter : domain_info_) {
+    DomainInfo * domain_info = iter.second;
+    if (domain_info == NULL) {
+      throw std::runtime_error("Null domain info: " + std::to_string(iter.first));
+    }
+
+    ecrt_domain_process(domain_info->domain);
+    checkDomainState(iter.first);
+
+    // A slave's inputs in this domain are fresh only if every slave in the
+    // domain exchanged its process data (complete working counter).
+    const bool process_data_valid = domain_info->domain_state.wc_state == EC_WC_COMPLETE;
+    for (DomainInfo::Entry & entry : domain_info->entries) {
+      entry.slave->set_process_data_valid(process_data_valid);
+      for (int i = 0; i < entry.num_pdos; ++i) {
+        (entry.slave)->processData(i, domain_info->domain_pd + entry.offset[i]);
+      }
+    }
+  }
+
+  ++update_counter_;
+}
+
+void EcMaster::writeData()
+{
+  for (auto & iter : domain_info_) {
+    DomainInfo * domain_info = iter.second;
+    if (domain_info == NULL) {
+      throw std::runtime_error("Null domain info: " + std::to_string(iter.first));
+    }
+    for (DomainInfo::Entry & entry : domain_info->entries) {
+      for (int i = 0; i < entry.num_pdos; ++i) {
+        (entry.slave)->processData(i, domain_info->domain_pd + entry.offset[i]);
+      }
     }
   }
 
@@ -296,66 +322,9 @@ void EcMaster::update(uint32_t domain)
   ecrt_master_sync_slave_clocks(master_);
 
   // send process data
-  ecrt_domain_queue(domain_info->domain);
-  ecrt_master_send(master_);
-
-  ++update_counter_;
-}
-
-void EcMaster::readData(uint32_t domain)
-{
-  // receive process data
-  ecrt_master_receive(master_);
-
-  DomainInfo * domain_info = domain_info_.at(domain);
-  if (domain_info == NULL) {
-    throw std::runtime_error("Null domain info: " + std::to_string(domain));
+  for (auto & iter : domain_info_) {
+    ecrt_domain_queue(iter.second->domain);
   }
-
-  ecrt_domain_process(domain_info->domain);
-
-  // check process data state (optional)
-  checkDomainState(domain);
-
-  // check for master and slave state change
-  if (update_counter_ % check_state_frequency_ == 0) {
-    checkMasterState();
-    checkSlaveStates();
-  }
-
-  // read and write process data
-  for (DomainInfo::Entry & entry : domain_info->entries) {
-    for (int i = 0; i < entry.num_pdos; ++i) {
-      (entry.slave)->processData(i, domain_info->domain_pd + entry.offset[i]);
-    }
-  }
-
-  ++update_counter_;
-}
-
-void EcMaster::writeData(uint32_t domain)
-{
-  DomainInfo * domain_info = domain_info_.at(domain);
-  if (domain_info == NULL) {
-    throw std::runtime_error("Null domain info: " + std::to_string(domain));
-  }
-
-  // read and write process data
-  for (DomainInfo::Entry & entry : domain_info->entries) {
-    for (int i = 0; i < entry.num_pdos; ++i) {
-      (entry.slave)->processData(i, domain_info->domain_pd + entry.offset[i]);
-    }
-  }
-
-  struct timespec t;
-
-  clock_gettime(CLOCK_REALTIME, &t);
-  ecrt_master_application_time(master_, EC_NEWTIMEVAL2NANO(t));
-  ecrt_master_sync_reference_clock(master_);
-  ecrt_master_sync_slave_clocks(master_);
-
-  // send process data
-  ecrt_domain_queue(domain_info->domain);
   ecrt_master_send(master_);
 }
 
@@ -459,10 +428,10 @@ void EcMaster::checkDomainState(uint32_t domain)
   ecrt_domain_state(domain_info->domain, &ds);
 
   if (ds.working_counter != domain_info->domain_state.working_counter) {
-    printf("Domain: WC %u.\n", ds.working_counter);
+    printf("Domain %u: WC %u.\n", domain, ds.working_counter);
   }
   if (ds.wc_state != domain_info->domain_state.wc_state) {
-    printf("Domain: State %u.\n", ds.wc_state);
+    printf("Domain %u: State %u.\n", domain, ds.wc_state);
   }
   domain_info->domain_state = ds;
 }
