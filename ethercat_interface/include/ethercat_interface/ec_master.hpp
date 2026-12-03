@@ -110,6 +110,9 @@ private:
   /** check for change in the domain state */
   void checkDomainState(uint32_t domain);
 
+  /** flag the slaves whose process data was not exchanged, from the working counter */
+  void flagMissingSlaves(DomainInfo * domain_info);
+
   /** check for change in the master state */
   void checkMasterState();
 
@@ -131,6 +134,8 @@ private:
 
     ec_domain_t * domain = NULL;
     ec_domain_state_t domain_state = {};
+    /** slaves missing by the previous cycle's working counter */
+    size_t missing_prev = 0;
     uint8_t * domain_pd = NULL;
 
     /** domain pdo registration array.
@@ -141,6 +146,7 @@ private:
     struct Entry
     {
       EcSlave * slave = NULL;
+      uint16_t position = 0;
       int num_pdos = 0;
       uint32_t * offset = NULL;
       uint32_t * bit_position = NULL;
