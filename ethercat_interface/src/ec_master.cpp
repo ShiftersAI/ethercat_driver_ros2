@@ -179,6 +179,7 @@ void EcMaster::registerPDOInDomain(
 
   // create a new entry in the domain
   DomainInfo::Entry domain_entry;
+  domain_entry.position = position;
   domain_entry.slave = slave;
   domain_entry.num_pdos = num_pdo_regs;
   domain_entry.offset = new uint32_t[num_pdo_regs];
@@ -274,6 +275,7 @@ void EcMaster::update(uint32_t domain)
 
   // check process data state (optional)
   checkDomainState(domain);
+  flagMissingSlaves(domain_info);
 
   // check for master and slave state change
   if (update_counter_ % check_state_frequency_ == 0) {
@@ -316,6 +318,7 @@ void EcMaster::readData(uint32_t domain)
 
   // check process data state (optional)
   checkDomainState(domain);
+  flagMissingSlaves(domain_info);
 
   // check for master and slave state change
   if (update_counter_ % check_state_frequency_ == 0) {
@@ -467,6 +470,28 @@ void EcMaster::checkDomainState(uint32_t domain)
   domain_info->domain_state = ds;
 }
 
+
+void EcMaster::flagMissingSlaves(DomainInfo * domain_info)
+{
+  // Each slave in the domain exchanges outputs and inputs in the same LRW
+  // datagram, so each slave that responds adds 3 to the working counter
+  // (2 for the write, 1 for the read). The bus is a line: a cable or power
+  // break drops every slave after it. So a shortfall of N slaves means the
+  // last N by bus position are missing. A shortfall that is not a multiple
+  // of 3 rounds up.
+  const size_t slaves = domain_info->entries.size();
+  const size_t expected = 3 * slaves;
+  const size_t wc = domain_info->domain_state.working_counter;
+  const size_t missing = wc >= expected ? 0 : (expected - wc + 2) / 3;
+
+  for (DomainInfo::Entry & entry : domain_info->entries) {
+    size_t after = 0;  // slaves further down the line than this one
+    for (const DomainInfo::Entry & other : domain_info->entries) {
+      after += other.position > entry.position;
+    }
+    entry.slave->set_process_data_valid(after >= missing);
+  }
+}
 
 void EcMaster::checkMasterState()
 {

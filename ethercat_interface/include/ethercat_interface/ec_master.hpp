@@ -110,6 +110,9 @@ private:
   /** check for change in the domain state */
   void checkDomainState(uint32_t domain);
 
+  /** flag the slaves whose process data was not exchanged, from the working counter */
+  void flagMissingSlaves(DomainInfo * domain_info);
+
   /** check for change in the master state */
   void checkMasterState();
 
@@ -141,6 +144,7 @@ private:
     struct Entry
     {
       EcSlave * slave = NULL;
+      uint16_t position = 0;
       int num_pdos = 0;
       uint32_t * offset = NULL;
       uint32_t * bit_position = NULL;
