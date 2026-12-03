@@ -23,6 +23,7 @@
 #include <time.h>
 #include <sys/mman.h>
 #include <string.h>
+#include <algorithm>
 #include <iostream>
 #include <sstream>
 
@@ -478,11 +479,15 @@ void EcMaster::flagMissingSlaves(DomainInfo * domain_info)
   // (2 for the write, 1 for the read). The bus is a line: a cable or power
   // break drops every slave after it. So a shortfall of N slaves means the
   // last N by bus position are missing. A shortfall that is not a multiple
-  // of 3 rounds up.
+  // of 3 rounds up. A slave is flagged only when two cycles in a row say it
+  // is missing, so a single lost frame (working counter 0) flags nobody.
+  // Recovery is not delayed: a complete working counter clears the flags.
   const size_t slaves = domain_info->entries.size();
   const size_t expected = 3 * slaves;
   const size_t wc = domain_info->domain_state.working_counter;
-  const size_t missing = wc >= expected ? 0 : (expected - wc + 2) / 3;
+  const size_t missing_now = wc >= expected ? 0 : (expected - wc + 2) / 3;
+  const size_t missing = std::min(missing_now, domain_info->missing_prev);
+  domain_info->missing_prev = missing_now;
 
   for (DomainInfo::Entry & entry : domain_info->entries) {
     size_t after = 0;  // slaves further down the line than this one

@@ -134,6 +134,8 @@ private:
 
     ec_domain_t * domain = NULL;
     ec_domain_state_t domain_state = {};
+    /** slaves missing by the previous cycle's working counter */
+    size_t missing_prev = 0;
     uint8_t * domain_pd = NULL;
 
     /** domain pdo registration array.
