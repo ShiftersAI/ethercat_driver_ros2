@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <iostream>
 #include <sstream>
+#include <stdexcept>
 
 #define EC_NEWTIMEVAL2NANO(TV) \
   (((TV).tv_sec - 946684800ULL) * 1000000000ULL + (TV).tv_nsec)
@@ -79,7 +80,8 @@ EcMaster::~EcMaster()
   }
 }
 
-void EcMaster::addSlave(uint16_t alias, uint16_t position, EcSlave * slave)
+void EcMaster::addSlave(
+  uint16_t alias, uint16_t position, EcSlave * slave, bool configure_pdos)
 {
   // configure slave in master
 
@@ -90,8 +92,7 @@ void EcMaster::addSlave(uint16_t alias, uint16_t position, EcSlave * slave)
     slave->vendor_id_,
     slave->product_id_);
   if (slave_info.config == NULL) {
-    printWarning("Add slave. Failed to get slave configuration.");
-    return;
+    throw std::runtime_error("Add slave. Failed to get slave configuration");
   }
 
   // check and setup dc
@@ -114,14 +115,13 @@ void EcMaster::addSlave(uint16_t alias, uint16_t position, EcSlave * slave)
   // check if slave has pdos
   size_t num_syncs = slave->syncSize();
   const ec_sync_info_t * syncs = slave->syncs();
-  if (num_syncs > 0) {
+  if (num_syncs > 0 && configure_pdos) {
     // configure pdos in slave
     int pdos_status = ecrt_slave_config_pdos(slave_info.config, num_syncs, syncs);
     if (pdos_status) {
-      printWarning("Add slave. Failed to configure PDOs");
-      return;
+      throw std::runtime_error("Add slave. Failed to configure PDOs");
     }
-  } else {
+  } else if (num_syncs == 0) {
     printWarning(
       "Add slave. Sync size is zero for " +
       std::to_string(alias) + ":" + std::to_string(position));
@@ -147,6 +147,18 @@ void EcMaster::addSlave(uint16_t alias, uint16_t position, EcSlave * slave)
       iter.second, domain_info,
       slave);
   }
+}
+
+ec_sdo_request_t * EcMaster::createSdoRequest(
+  uint16_t alias, uint16_t position, EcSlave * slave,
+  uint16_t index, uint8_t subindex, size_t size)
+{
+  auto * config = ecrt_master_slave_config(
+    master_, alias, position, slave->vendor_id_, slave->product_id_);
+  if (!config) {
+    return nullptr;
+  }
+  return ecrt_slave_config_create_sdo_request(config, index, subindex, size);
 }
 
 int EcMaster::configSlaveSdo(
@@ -544,3 +556,4 @@ void EcMaster::printWarning(const std::string & message)
 }
 
 }  // namespace ethercat_interface
+

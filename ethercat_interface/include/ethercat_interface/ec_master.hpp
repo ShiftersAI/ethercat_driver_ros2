@@ -39,7 +39,13 @@ public:
     * /opt/etherlab/bin$ sudo ./ethercat slaves
     * look for the "A B:C STATUS DEVICE" (e.g. B=alias, C=position)
     */
-  void addSlave(uint16_t alias, uint16_t position, EcSlave * slave);
+  void addSlave(
+    uint16_t alias, uint16_t position, EcSlave * slave, bool configure_pdos = true);
+
+  /** Allocate before activate(); use asynchronously while cyclic traffic runs. */
+  ec_sdo_request_t * createSdoRequest(
+    uint16_t alias, uint16_t position, EcSlave * slave,
+    uint16_t index, uint8_t subindex, size_t size);
 
   /** \brief configure slave using SDO
     */
@@ -181,3 +187,4 @@ private:
 }  // namespace ethercat_interface
 
 #endif  // ETHERCAT_INTERFACE__EC_MASTER_HPP_
+

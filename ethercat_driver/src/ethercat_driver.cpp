@@ -17,12 +17,30 @@
 #include <tinyxml2.h>
 #include <string>
 #include <regex>
+#include <chrono>
+#include <stdexcept>
 
 #include "hardware_interface/types/hardware_interface_type_values.hpp"
 #include "rclcpp/rclcpp.hpp"
 
 namespace ethercat_driver
 {
+namespace
+{
+bool startupFlag(
+  const std::unordered_map<std::string, std::string> & parameters,
+  const std::string & name, bool default_value)
+{
+  const auto it = parameters.find(name);
+  if (it == parameters.end()) {
+    return default_value;
+  }
+  if (it->second == "true") {return true;}
+  if (it->second == "false") {return false;}
+  throw std::invalid_argument(name + " must be true or false");
+}
+}  // namespace
+
 CallbackReturn EthercatDriver::on_init(
   const hardware_interface::HardwareInfo & info)
 {
@@ -280,21 +298,40 @@ CallbackReturn EthercatDriver::on_activate(
     return CallbackReturn::ERROR;
   }
 
+  bool send_configuration;
+  bool save_parameters;
+  try {
+    send_configuration = startupFlag(info_.hardware_parameters, "send_configuration", true);
+    save_parameters = startupFlag(info_.hardware_parameters, "save_parameters", false);
+  } catch (const std::invalid_argument & ex) {
+    RCLCPP_ERROR(rclcpp::get_logger("EthercatDriver"), "%s", ex.what());
+    return CallbackReturn::ERROR;
+  }
+  const auto startup_started = std::chrono::steady_clock::now();
+  RCLCPP_INFO(
+    rclcpp::get_logger("EthercatDriver"), "Startup: send_configuration=%s, save_parameters=%s",
+    send_configuration ? "true" : "false", save_parameters ? "true" : "false");
+
   // start EC and wait until state operative
 
   master_.setCtrlFrequency(control_frequency_);
 
   for (auto i = 0ul; i < ec_modules_.size(); i++) {
-    master_.addSlave(
-      std::stod(ec_module_parameters_[i]["alias"]),
-      std::stod(ec_module_parameters_[i]["position"]),
-      ec_modules_[i].get());
+    try {
+      master_.addSlave(
+        std::stod(ec_module_parameters_[i]["alias"]),
+        std::stod(ec_module_parameters_[i]["position"]),
+        ec_modules_[i].get(), send_configuration);
+    } catch (const std::runtime_error & ex) {
+      RCLCPP_ERROR(rclcpp::get_logger("EthercatDriver"), "%s", ex.what());
+      return CallbackReturn::ERROR;
+    }
   }
 
-  // configure SDO
-  for (auto i = 0ul; i < ec_modules_.size(); i++) {
+  // Only configuration writes are optional. Cyclic controlwords remain active.
+  for (auto i = 0ul; send_configuration && i < ec_modules_.size(); i++) {
     for (auto & sdo : ec_modules_[i]->sdo_config) {
-      uint32_t abort_code;
+      uint32_t abort_code = 0;
       int ret = master_.configSlaveSdo(
         std::stod(ec_module_parameters_[i]["position"]),
         sdo,
@@ -303,11 +340,33 @@ CallbackReturn EthercatDriver::on_activate(
       if (ret) {
         RCLCPP_INFO(
           rclcpp::get_logger("EthercatDriver"),
-          "Failed to download config SDO for module at position %s with Error: %d",
+          "Failed to download config SDO for module at position %s with Error: %u",
           ec_module_parameters_[i]["position"].c_str(),
           abort_code
         );
+        // Never save a partially applied configuration.
+        return CallbackReturn::ERROR;
       }
+    }
+  }
+
+  // Requests must be allocated before master activation. Do not use a blocking
+  // SDO download after activation: cyclic PDOs must continue during flash writes.
+  std::vector<ec_sdo_request_t *> store_requests;
+  if (save_parameters) {
+    for (auto i = 0ul; i < ec_modules_.size(); i++) {
+      auto * request = master_.createSdoRequest(
+        std::stod(ec_module_parameters_[i]["alias"]),
+        std::stod(ec_module_parameters_[i]["position"]), ec_modules_[i].get(),
+        0x1010, 0x01, sizeof(uint32_t));
+      if (!request) {
+        RCLCPP_ERROR(
+          rclcpp::get_logger("EthercatDriver"), "Cannot allocate save request for slave %s",
+          ec_module_parameters_[i]["position"].c_str());
+        return CallbackReturn::ERROR;
+      }
+      ecrt_sdo_request_timeout(request, 10000);
+      store_requests.push_back(request);
     }
   }
 
@@ -322,6 +381,7 @@ CallbackReturn EthercatDriver::on_activate(
   clock_gettime(CLOCK_MONOTONIC, &t);
   t.tv_sec++;
 
+  const auto init_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
   bool running = true;
   while (running) {
     // wait until next shot
@@ -329,7 +389,10 @@ CallbackReturn EthercatDriver::on_activate(
     // update EtherCAT bus
 
     master_.update();
-    RCLCPP_INFO(rclcpp::get_logger("EthercatDriver"), "updated!");
+    if (!rclcpp::ok() || std::chrono::steady_clock::now() >= init_deadline) {
+      RCLCPP_ERROR(rclcpp::get_logger("EthercatDriver"), "Drive initialization did not complete");
+      return CallbackReturn::ERROR;
+    }
 
     // check if operational
     bool isAllInit = true;
@@ -347,8 +410,47 @@ CallbackReturn EthercatDriver::on_activate(
     }
   }
 
+  if (save_parameters) {
+    for (auto * request : store_requests) {
+      EC_WRITE_U32(ecrt_sdo_request_data(request), 0x65766173);  // "save"
+      ecrt_sdo_request_write(request);
+    }
+    const auto save_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+    bool all_saved = false;
+    while (!all_saved) {
+      clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &t, NULL);
+      master_.update();
+      all_saved = true;
+      for (auto i = 0ul; i < store_requests.size(); i++) {
+        const auto state = ecrt_sdo_request_state(store_requests[i]);
+        if (state == EC_REQUEST_ERROR || state == EC_REQUEST_UNUSED) {
+          RCLCPP_ERROR(
+            rclcpp::get_logger("EthercatDriver"), "Parameter save failed for slave %s",
+            ec_module_parameters_[i]["position"].c_str());
+          return CallbackReturn::ERROR;
+        }
+        all_saved = all_saved && state == EC_REQUEST_SUCCESS;
+      }
+      if (!rclcpp::ok() || std::chrono::steady_clock::now() >= save_deadline) {
+        RCLCPP_ERROR(rclcpp::get_logger("EthercatDriver"), "Parameter save did not complete");
+        return CallbackReturn::ERROR;
+      }
+      t.tv_nsec += master_.getInterval();
+      while (t.tv_nsec >= 1000000000) {
+        t.tv_nsec -= 1000000000;
+        t.tv_sec++;
+      }
+    }
+    RCLCPP_INFO(
+      rclcpp::get_logger("EthercatDriver"), "Saved parameters on all %zu slaves",
+      store_requests.size());
+  }
+
+  const double startup_seconds = std::chrono::duration<double>(
+    std::chrono::steady_clock::now() - startup_started).count();
   RCLCPP_INFO(
-    rclcpp::get_logger("EthercatDriver"), "System Successfully started!");
+    rclcpp::get_logger("EthercatDriver"), "System successfully started in %.3f seconds",
+    startup_seconds);
 
   activated_ = true;
 
@@ -461,3 +563,4 @@ std::vector<std::unordered_map<std::string, std::string>> EthercatDriver::getEcM
 
 PLUGINLIB_EXPORT_CLASS(
   ethercat_driver::EthercatDriver, hardware_interface::SystemInterface)
+
